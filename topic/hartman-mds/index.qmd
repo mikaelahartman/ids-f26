@@ -30,25 +30,26 @@ Representation concentration)
 group
 - Takes proximity measurements, ratings, or perceptual measurements of
 similarity as input and outputs a map of data points
-- Similar items are located closer together [@hout2013]
-- Several types of MDS [@young1985]
-- Algorithms iteratively map points to minimize stress [@hout2013]
+- Similar items are located closer together [@hout2013multidimensional]
+- Several types of MDS [@young1985multidimensional]
+- Algorithms iteratively map points to minimize stress
+[@hout2013multidimensional]
 
 ## Applications
 
-1. Mapping [@young1985]
-2. Political Science 
+1. Mapping [@young1985multidimensional]
+2. Political Science
    - NOMINATE: an MDS tool used to estimate spatial coordinates between
      political choices, notably voting history of legislators
       - Differs from the MDS discussed here, instead assuming probabilistic
-      voting based on a spatial utility function [@poole1985]
-3. Cognition and Psychology [@hornberger2009]
-4. Marketing and Brand Strategy [@carroll1997]
-5. Ecology [@kenkel1986]
+      voting based on a spatial utility function [@poole1985spatial]
+3. Cognition and Psychology [@hornberger2009judgments]
+4. Marketing and Brand Strategy [@carroll1997psychometric]
+5. Ecology [@kenkel1986applying]
 
 ## MDS Notation
 - $S$ is the input dissimilarity matrix, where each entry $s_{ij}$ is the
-dissimilarity between items $i$ and $j$ [@young1985]
+dissimilarity between items $i$ and $j$ [@young1985multidimensional]
   - larger entries = less similar items
 - $X$ is an $n \times r$ matrix of coordinates with one row per item for $n$
 items and one column per dimension for $r$ dimensions
@@ -57,12 +58,12 @@ between points $i$ and $j$ on the map
 
 ## Choosing X
 - The goal of MDS is to choose $X$ so that $D$ matches $S$ as closely as
-possible (i.e. minimizes stress) [@young1985]
+possible (i.e. minimizes stress) [@young1985multidimensional]
 - Generally uses Euclidean distance for the distance between points $i$ and
 $j$, $d_{ij}=\sqrt{\sum_{a=1}^{r}(x_{ia}-x_{ja})^2}$, where $a$ indexes the
 dimensions from 1 to $r$ and $x_{ia}$ is the coordinate of item $i$ in the
 $a\text{th}$ dimension
-- Each distance $d_{ij}$ is an entry in $D$ [@young1985]
+- Each distance $d_{ij}$ is an entry in $D$ [@young1985multidimensional]
 
 ## Metric vs Nonmetric MDS
 
@@ -95,7 +96,7 @@ distances as input.
 :::
 
 ::: footer
-Sources: [@hout2013], [@young1985]
+Sources: @hout2013multidimensional and @young1985multidimensional
 :::
 
 ## Example 1: Creating S {.smaller}
@@ -119,7 +120,7 @@ print("S:", np.array2string(np.round(S).astype(int), prefix="S: "))
 ```
 
 ::: footer
-Source: [@geonames]
+Source: @geonames2026geonames
 :::
 
 ## Example 1: Creating X
@@ -129,21 +130,24 @@ Source: [@geonames]
 from sklearn.manifold import MDS
 
 X = MDS(
-  n_components=2, metric="precomputed", random_state=3255
+  n_components=2, metric="precomputed", metric_mds=True, random_state=3255
 ).fit_transform(S)
-np.round(X).astype(int)
+print("Paris and Munich Model Coordinates:")
+print(np.round(X[:2]).astype(int))
 ```
 
-::: {style="font-size: 0.8em;"}
+::: {style="font-size: 0.75em;"}
 **n_components**: dimensions of visualization
 
-**metric**: "euclidean" (default) or "precomputed" (S is already a square
-dissimilarity matrix)
+**metric**: determines how the input is read; "euclidean" by default;
+"precomputed" indicates S is already a square dissimilarity matrix
+
+**metric_mds**: determines the algorithm used; metric MDS if `True` (default)
+and nonmetric if `False`
 
 **random_state**: determines the random number generator that sets the random
-arrangement of points, allowing for reproducible results [@scikitlearnmds]
+arrangement of points, allowing for reproducible results [@scikitlearn2026mds]
 :::
-
 
 ## Example 1: Creating D
 
@@ -266,8 +270,9 @@ fig2
 two dimensions
 - MDS is most useful for visualizing high-dimensional data
 - We'll go through another example using a dataset built into scikit-learn
-that includes 178 samples of 3 different classes of wine [@scikitlearnloadwine], each with 13 chemical
-or physical attributes as dimensions [@scikitlearnuserguide]
+that includes 178 samples of 3 different classes of wine
+[@scikitlearn2026loadwine], each with 13 chemical or physical attributes as
+dimensions [@scikitlearn2026user]
   - MDS does **not** use the 3 existing classes within the data when plotting
     points
 
@@ -296,7 +301,7 @@ distances.
 ```{python}
 #| echo: true
 X2 = MDS(
-  n_components=2, metric="precomputed", random_state=3255
+  n_components=2, metric="precomputed", metric_mds=True, random_state=3255
 ).fit_transform(S2)
 D2 = squareform(pdist(X2))
 
@@ -378,7 +383,7 @@ fig4
 their cardinal positions
 - MDS maps relative relationships, not absolute measurements
 - MDS doesn't eliminate the subjectivity of similarity measurements
-[@grover2010]
+[@grover2010advantages]
 - Information from high-dimensional data can get lost in reduction
 
 ## Key Takeaways
