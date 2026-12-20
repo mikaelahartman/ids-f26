@@ -207,7 +207,7 @@ fig1 = plot_map(X, cities)
 #| echo: false
 #| output: true
 #| fig-align: center
-#| fig-alt: "MDS map of eight European cities. Amsterdam, Brussels, and Paris are clustered together and Stockholm is far from all other cities."
+#| fig-alt: "City map: Amsterdam, Brussels, Paris close; Stockholm distant."
 fig1
 ```
 
@@ -260,7 +260,7 @@ the transpose, which swaps the rows and columns of the rotation matrix.
 #| echo: false
 #| output: true
 #| fig-align: center
-#| fig-alt: "The same eight city MDS map rotated 140 degrees; orientation has changed, but distances have not."
+#| fig-alt: "Same city map rotated; pairwise distances stay unchanged."
 fig2
 ```
 
@@ -319,7 +319,7 @@ print(np.round(D2[:2, :5], 4))
 ::: {.column width="50%"}
 ```{python}
 #| echo: false
-#| fig-alt: "Scatter plot of fitted distances against input dissimilarities for all pairs of wines. Fitted distance generally rises with input dissimilarity."
+#| fig-alt: "Wine input and fitted distances trend together."
 upper_entries = np.triu_indices_from(S2, k=1)
 fig3, ax3 = plt.subplots()
 ax3.scatter(S2[upper_entries], D2[upper_entries], s=6, alpha=0.4)
@@ -361,7 +361,7 @@ plt.show()
 ::: {.column width="50%"}
 ```{python}
 #| echo: false
-#| fig-alt: "2-Dimensional MDS map of 178 wine samples colored by class. Class 2 forms a distinct group in the upper right, Class 0 is grouped to the left, and Class 1 is the most spread out."
+#| fig-alt: "Wine MDS by class: Class 2 separates; Class 1 spreads."
 fig4
 ```
 
