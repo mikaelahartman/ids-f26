@@ -1,0 +1,626 @@
+---
+title: "Principal Component Analysis (PCA)"
+subtitle: >-
+  What kind of illegal parking does each NYC neighborhood report?
+  | STAT 3255
+author: "Isaac Chok"
+format:
+  revealjs:
+    width: 1280
+    height: 720
+    slide-number: true
+    preview-links: auto
+    theme: default
+    incremental: false
+jupyter: python3
+execute:
+  echo: false
+bibliography: references.bib
+---
+
+```{python}
+#| label: setup
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from IPython.display import Markdown
+from sklearn.decomposition import PCA
+from sklearn.preprocessing import StandardScaler
+
+BLUE, ORANGE, GRAY, INK = "#2a78d6", "#eb6834", "#b8bcc4", "#33332f"
+plt.rcParams.update({
+    "font.size": 15,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.titleweight": "bold",
+    "axes.titlesize": 16,
+    "axes.edgecolor": "#8a8a85",
+    "text.color": INK,
+    "axes.labelcolor": INK,
+})
+
+# One row per NYPD illegal-parking request (Sept 6-12, 2026), joined to ZIP-area
+# (ZCTA) census context in the course data folder.
+requests = pd.read_parquet("../../data/parking_requests_with_zcta.parquet")
+requests = requests.dropna(subset=["zcta"])
+detail = requests["problem_detail"]
+hour = requests["created_at"].dt.hour
+requests = requests.assign(
+    hydrant=detail.eq("Blocked Hydrant"),
+    sign=detail.eq("Posted Parking Sign Violation"),
+    walk=detail.isin(["Blocked Sidewalk", "Blocked Crosswalk"]),
+    commercial=detail.isin(["Commercial Overnight Parking",
+                            "Overnight Commercial Storage",
+                            "Detached Trailer"]),
+    double=detail.str.startswith("Double Parked"),
+    night=(hour >= 22) | (hour < 6),
+)
+FLAGS = ["hydrant", "sign", "walk", "commercial", "double", "night"]
+FEATURES = ["per1k"] + FLAGS + ["med_hrs"]
+LABELS = {
+    "per1k": "Requests per 1,000",
+    "hydrant": "Blocked hydrant",
+    "sign": "Sign violation",
+    "walk": "Sidewalk/crosswalk",
+    "commercial": "Commercial overnight",
+    "double": "Double-parked",
+    "night": "Overnight (10pm-6am)",
+    "med_hrs": "Hours to close",
+}
+NAMES = [LABELS[c] for c in FEATURES]
+
+by_area = requests.groupby("zcta")
+profile = by_area[FLAGS].mean()
+profile["n"] = by_area.size()
+profile["med_hrs"] = by_area["closure_hours"].median()
+context = by_area[["population", "share_households_with_vehicle",
+                   "population_density_per_sqmi",
+                   "median_household_income"]].first()
+context["borough"] = by_area["borough"].agg(lambda s: s.mode()[0])
+profile = profile.join(context)
+profile = profile[(profile["n"] >= 30)
+                  & (profile["population"] >= 5000)].copy()
+profile["per1k"] = profile["n"] / profile["population"] * 1000
+vehicle = profile["share_households_with_vehicle"]
+
+
+def fit_pc(table):
+    """Standardize, fit PCA, and fix signs so plots are reproducible."""
+    z = StandardScaler().fit_transform(table[FEATURES])
+    model = PCA().fit(z)
+    for k, col in [(0, "hydrant"), (1, "per1k")]:
+        if model.components_[k, FEATURES.index(col)] < 0:
+            model.components_[k] *= -1
+    return z, model, z @ model.components_.T
+
+
+Z0, P, S = fit_pc(profile)
+evr = P.explained_variance_ratio_
+r_vehicle = np.corrcoef(S[:, 0], vehicle)[0, 1]
+GROUPS = [("Other areas", GRAY, ~profile["borough"].isin(
+              ["MANHATTAN", "QUEENS"])),
+          ("Queens", ORANGE, profile["borough"].eq("QUEENS")),
+          ("Manhattan", BLUE, profile["borough"].eq("MANHATTAN"))]
+```
+
+## Same complaint, different neighborhoods?
+
+```{python}
+#| fig-width: 9
+#| fig-height: 3.15
+#| fig-alt: >-
+#|   Bar chart of the share of illegal-parking requests that are blocked
+#|   hydrants and posted sign violations in each borough. Manhattan has the
+#|   fewest hydrant requests, 17 percent, and the most sign violations, 33
+#|   percent; Queens has 32 percent hydrant and 21 percent sign violations.
+boro = (requests.groupby("borough")[["hydrant", "sign"]].mean() * 100)
+boro = boro.loc[["MANHATTAN", "BRONX", "BROOKLYN", "QUEENS",
+                 "STATEN ISLAND"]]
+x = np.arange(len(boro))
+fig, ax = plt.subplots()
+for dx, col, color, label in [(-0.2, "hydrant", ORANGE, "Blocked hydrant"),
+                              (0.2, "sign", BLUE, "Sign violation")]:
+    bars = ax.bar(x + dx, boro[col], width=0.4, color=color, label=label)
+    ax.bar_label(bars, fmt="%.0f%%", padding=2, fontsize=12)
+ax.set_xticks(x, [b.title() for b in boro.index])
+ax.set_ylabel("Share of requests (%)")
+ax.set_ylim(0, 40)
+ax.legend(frameon=False, ncol=2, loc="upper center")
+fig.tight_layout()
+plt.show()
+```
+
+13,040 NYPD illegal-parking requests to 311 between Sept 6 and 12, 2026.\
+**Question:** Is there a trend in requests across 132 ZIP areas? What does it
+track?
+
+::: notes
+Same city, same week, same complaint type, but Manhattan reports far fewer
+blocked hydrants and far more sign violations than Queens. Borough is a blunt
+unit. I want to look at 132 ZIP-code areas and eight measures at once. That is
+too many columns to look at by eye, which is exactly the problem PCA solves.
+:::
+
+## From requests to a ZIP-area profile
+
+::: {style="font-size: 0.85em;"}
+
+```{python}
+#| echo: true
+by_area = requests.groupby("zcta")
+profile = by_area[FLAGS].mean() # share of each kind
+profile["n"] = by_area.size() # number of requests
+profile["med_hrs"] = by_area["closure_hours"].median()
+profile = profile.join(context) # census
+profile = profile[(profile["n"] >= 30)
+                  & (profile["population"] >= 5000)].copy()
+profile["per1k"] = profile["n"] / profile["population"] * 1000
+len(profile), int(profile["n"].sum())
+```
+
+- **Eight columns per area:** (1) requests per 1,000 residents, shares of (2)
+  blocked hydrant, (3) sign violation, (4) sidewalk or crosswalk, (5) commercial
+  overnight, and (6) double-parked, (7) share made overnight, (8) median hours
+  to close.
+- **What was kept:** areas with at least 30 requests and 5,000 residents:
+  132 areas, covering 94% of all requests.
+:::
+
+::: notes
+The course's illegal-parking extract from the 311 service requests is joined
+to ZIP-area census data [@yan2026ch5; @yan2026zcta]. Each original row is one
+request. After grouping, each row is one ZIP area. A share based on very few
+requests is noisy, so I keep areas with at least 30 requests and 5,000
+residents.
+That leaves 132 areas covering 12,281 of the 13,040 requests, about 94 percent.
+Staten Island keeps only 4 areas, so it says little here. PCA sees only these
+311 columns. The census columns (car ownership, density, income) are held back
+and used later to interpret the result.
+:::
+
+## The columns overlap
+
+```{python}
+#| fig-width: 9
+#| fig-height: 4.7
+#| fig-alt: >-
+#|   Heatmap of correlations among the eight ZIP-area measures. Blocked-hydrant
+#|   share correlates 0.51 with the overnight share and 0.50 with hours to
+#|   close, and minus 0.50 with the sign-violation share.
+corr = profile[FEATURES].corr().to_numpy()
+fig, ax = plt.subplots()
+im = ax.imshow(corr, cmap="RdBu", vmin=-1, vmax=1)
+ax.set_xticks(range(8), NAMES, rotation=35, ha="right", fontsize=12)
+ax.set_yticks(range(8), NAMES, fontsize=12)
+for i in range(8):
+    for j in range(8):
+        ax.text(j, i, f"{corr[i, j]:.2f}", ha="center", va="center",
+                fontsize=10,
+                color="white" if abs(corr[i, j]) > 0.6 else INK)
+for side in ("left", "bottom"):
+    ax.spines[side].set_visible(False)
+fig.colorbar(im, ax=ax, label="Correlation", shrink=0.85)
+fig.tight_layout()
+plt.show()
+```
+
+Areas with a bigger hydrant share also have a bigger overnight share
+and slower closures.
+
+Columns that move together/overlap are candidates for PCA to compress.
+
+::: notes
+The hydrant share goes with the overnight share (0.51) and with hours to close
+(0.50), and against the sign-violation share (-0.50). Several columns are
+telling one story. If the columns were unrelated, PCA would have nothing to
+compress. Blue is positive, red is negative.
+:::
+
+## Main idea: rotate the axes
+
+```{python}
+#| fig-width: 6.6
+#| fig-height: 4.0
+#| fig-alt: >-
+#|   Scatter of 150 simulated points stretched along a diagonal. Two arrows
+#|   from the center show the first principal component along the long
+#|   direction and the second at right angles, much shorter.
+rng = np.random.default_rng(2026)
+toy = rng.multivariate_normal([0, 0], [[3.0, 2.0], [2.0, 2.0]], size=150)
+tp = PCA().fit(toy)
+fig, ax = plt.subplots()
+ax.scatter(toy[:, 0], toy[:, 1], s=22, color=GRAY, alpha=0.85)
+for vec, var, name, color in zip(tp.components_, tp.explained_variance_,
+                                 ["PC1", "PC2"], [BLUE, ORANGE]):
+    end = tp.mean_ + 2.2 * np.sqrt(var) * vec
+    ax.annotate("", xy=end, xytext=tp.mean_,
+                arrowprops=dict(arrowstyle="-|>", lw=3, color=color))
+    ax.text(*(tp.mean_ + 2.55 * np.sqrt(var) * vec), name, color=color,
+            fontsize=16, fontweight="bold", ha="center", va="center")
+ax.set_aspect("equal")
+ax.set_xlabel("Variable 1")
+ax.set_ylabel("Variable 2")
+plt.show()
+```
+
+PC1 runs along the long direction of the cloud (the largest spread).
+
+PC2 is orthogonal and captures the remaining spread.
+
+::: notes
+Two variables that move together make a stretched cloud. PCA does not move the
+points. It turns the axes so the first one runs along the longest direction.
+Then one number, the position along PC1, tells you most of where a point is.
+Arrow length shows the spread in each direction. In this toy example PC1 holds
+about 90 percent of the variance. With eight columns the idea is the same, just
+in eight dimensions.
+:::
+
+## The PCA recipe
+
+1. **Standardize columns to one scale:** subtract each column's mean and divide
+   by its standard deviation.
+2. **Measure how columns move together:**
+   $S = \frac{1}{n-1} X_c^\top X_c$.
+3. **Find the directions:** the eigenvectors of $S$ are the new axes (the
+   **loadings**), and each eigenvalue $\lambda_j$ is the spread along each axis.
+4. **Give every area coordinates:** the scores $X_c W_k$ on the first $k$
+   axes.
+
+Share of variance kept by component $j$: $\lambda_j / \sum_r \lambda_r$.
+
+Pearson introduced this approach to describe lines and planes of closest fit
+[@pearson1901lines]. A full derivation appears in *ids-book*, Chapter 12,
+"Principal Component Analysis" [@yan2026ch12].
+
+::: notes
+Scale, calculate covariance, find eigenvectors, and project. Loadings define
+each new axis. Scores give each ZIP area coordinates on those axes. The columns
+combine rates, shares, and hours, so standardization puts them on a common
+scale.
+:::
+
+## PCA in Python
+
+```{python}
+#| echo: true
+from sklearn.decomposition import PCA
+from sklearn.preprocessing import StandardScaler
+
+Z = StandardScaler().fit_transform(profile[FEATURES]) # step 1
+pca = PCA().fit(Z) # steps 2 and 3
+scores = pca.transform(Z) # step 4
+pca.explained_variance_ratio_.round(3)
+```
+
+- `explained_variance_ratio_`: share of the total variance per component.
+- `components_`: the loadings, one row per component.
+- `transform`: the scores, one row per ZIP area.
+
+Scikit-learn provides the `PCA` and `StandardScaler` implementations used here
+[@pedregosa2011scikit].
+
+::: notes
+The first component holds 32 percent of the variance, the second 20 percent,
+then 14 and 12 percent. Eight columns give eight components. Component signs
+are arbitrary: a direction and its negative are the same axis.
+:::
+
+## How many components? Scree plot
+
+```{python}
+#| fig-width: 9
+#| fig-height: 4.2
+#| fig-alt: >-
+#|   Left: bars of variance explained by each of eight components, starting
+#|   at 32, 20, 14 and 13 percent. Right: cumulative variance reaching 52
+#|   percent at two components, 66 percent at three, and 93 percent at six.
+cum = np.cumsum(evr)
+fig, axes = plt.subplots(1, 2)
+axes[0].bar(range(1, 9), evr * 100, color=BLUE, width=0.6)
+axes[0].set(xlabel="Component", ylabel="Variance explained (%)",
+            title="Each component")
+axes[1].plot(range(1, 9), cum * 100, marker="o", color=BLUE, lw=2.5)
+axes[1].axhline(90, color=GRAY, ls="--", lw=1.5)
+axes[1].set(xlabel="Number of components", ylim=(0, 105),
+            title="Cumulative")
+for k in (1, 2, 5):
+    axes[1].annotate(f"{cum[k] * 100:.0f}%", (k + 1, cum[k] * 100),
+                     textcoords="offset points", xytext=(8, -18))
+for ax in axes:
+    ax.set_xticks(range(1, 9))
+fig.tight_layout()
+plt.show()
+```
+
+PC1 has the biggest pattern but contains only 32% of the spread.
+
+With two components, we keep just over half (52%), so we need about six
+components for 90%.
+
+::: notes
+We can either keep enough components to reach a threshold such as 90 percent, or
+stop where the bars flatten. Here there is one clear leader, then a slow
+decline: it takes six components to reach 90 percent. So I am not using PCA to
+shrink the table. I am using it to find the main pattern, PC1, and I will check
+how stable that direction is under resampling. PC1 has eigenvalue 2.6,
+compared with an average eigenvalue of 1 across eight standardized columns.
+:::
+
+## Interpreting PC1 loadings
+
+```{python}
+#| fig-width: 9
+#| fig-height: 4.0
+#| fig-alt: >-
+#|   Horizontal bar chart of PC1 loadings. Positive: blocked hydrant 0.49,
+#|   overnight 0.49, hours to close 0.44, commercial overnight 0.32.
+#|   Negative: sign violation minus 0.42, double-parked minus 0.21. Near zero:
+#|   sidewalk or crosswalk and requests per 1,000.
+load = P.components_[0]
+order = np.argsort(load)
+fig, ax = plt.subplots()
+vals = load[order]
+ax.barh([NAMES[i] for i in order], vals, height=0.6,
+        color=[ORANGE if v > 0 else BLUE for v in vals])
+ax.axvline(0, color="#8a8a85", lw=1)
+for y, v in enumerate(vals):
+    ax.text(v + (0.02 if v >= 0 else -0.02), y, f"{v:+.2f}", va="center",
+            ha="left" if v >= 0 else "right", fontsize=13)
+ax.set(xlim=(-0.7, 0.7), xlabel="Loading on PC1",
+       title=f"PC1 ({evr[0] * 100:.0f}% of variance)")
+fig.tight_layout()
+plt.show()
+```
+
+**High PC1:** hydrants, overnight, commercial vehicles, slow closure.
+
+**Low PC1:** daytime sign violations and double-parking.
+
+::: notes
+A loading is a column's weight in the recipe for the axis. Large size means
+large contribution and the sign says which way. Notice what is near zero:
+requests per 1,000 residents. PC1 is about what kind of complaint, not how many.
+PC2 (20 percent) is mostly request volume plus sidewalk and crosswalk requests,
+against double-parking.
+:::
+
+## A map of 132 ZIP areas
+
+```{python}
+#| fig-width: 9.5
+#| fig-height: 4.8
+#| fig-alt: >-
+#|   Scatter of 132 ZIP areas on PC1 and PC2. Manhattan areas in blue sit
+#|   mostly at low PC1, Queens areas in orange mostly at high PC1, other
+#|   areas in gray in between. Areas 10012 in Manhattan and 11421 in Queens
+#|   are labeled at the two ends.
+fig, ax = plt.subplots()
+for label, color, mask in GROUPS:
+    m = mask.to_numpy()
+    ax.scatter(S[m, 0], S[m, 1], s=38, color=color, edgecolor="white",
+               linewidth=0.8, label=label, alpha=0.95)
+for code, dx in (("10012", 8), ("11421", -48)):
+    i = profile.index.get_loc(code)
+    ax.annotate(code, (S[i, 0], S[i, 1]), textcoords="offset points",
+                xytext=(dx, 6), fontsize=12)
+ax.set(xlabel=f"PC1 ({evr[0] * 100:.0f}%): overnight hydrant profile  →",
+       ylabel=f"PC2 ({evr[1] * 100:.0f}%)")
+ax.legend(frameon=False, loc="upper left")
+plt.show()
+```
+
+In this one-week sample, Manhattan areas tend to have lower PC1 scores and
+Queens areas higher scores. This describes the selected ZIP-area profiles.
+
+::: notes
+Each dot is one ZIP area. Manhattan sits on the left: daytime sign
+violations, fast closure. Queens sits on the right. The two labeled ends:
+10012 in Manhattan has half its requests as sign violations and none
+overnight; 11421 in Queens has 45 percent hydrant requests, half
+overnight, and a median of about 10 hours to close. Brooklyn and the Bronx
+spread across the middle.
+:::
+
+## Comparing PC1 to car ownership
+
+```{python}
+#| fig-width: 9
+#| fig-height: 4.5
+#| fig-alt: >-
+#|   Scatter of PC1 score against the share of households with a vehicle for
+#|   132 ZIP areas. The points rise from lower left to upper right with
+#|   correlation 0.54; Manhattan areas cluster at low vehicle share and low
+#|   PC1.
+fig, ax = plt.subplots()
+for label, color, mask in GROUPS:
+    m = mask.to_numpy()
+    ax.scatter(vehicle[m] * 100, S[m, 0], s=38, color=color,
+               edgecolor="white", linewidth=0.8, label=label, alpha=0.95)
+ax.axhline(0, color=GRAY, lw=1)
+ax.text(0.98, 0.04, f"correlation = {r_vehicle:.2f}",
+        transform=ax.transAxes, ha="right", fontsize=14)
+ax.set(xlabel="Households with a vehicle (%), 2020-2024 ACS",
+       ylabel="PC1 score")
+ax.legend(frameon=False, loc="upper left")
+plt.show()
+```
+
+Manhattan neighbourhoods score low on both axes while Queens neighbourhoods
+score high on both.
+
+::: notes
+I fitted PCA on complaint patterns only. Afterwards I compared the scores with
+census car ownership, which PCA had never seen. The correlation is 0.54.
+Car-dependent areas report blocked driveways and hydrants at night; car-light
+areas report sign violations and double-parking during the day. This is an
+association between areas. It does not say cars cause complaints, and it says
+nothing about individual residents. PC1 also correlates -0.34 with density.
+:::
+
+## Complaint shares by car ownership
+
+::: {style="font-size: 0.8em;"}
+
+```{python}
+quarter = pd.qcut(vehicle, 4, labels=["Fewest cars", "Second quarter",
+                                      "Third quarter", "Most cars"])
+tab = profile.groupby(quarter, observed=True)[
+    ["hydrant", "sign", "double", "night", "med_hrs"]].mean()
+rows = ["| Car ownership | Hydrant | Sign violation | "
+        "Double-parked | Overnight | Hours to close |",
+        "|:--|--:|--:|--:|--:|--:|"]
+for name, r in tab.iterrows():
+    rows.append(f"| {name} | {r.hydrant:.0%} | {r.sign:.0%} | "
+                f"{r.double:.0%} | {r.night:.0%} | {r.med_hrs:.1f} |")
+Markdown("\n".join(rows))
+```
+
+Areas are grouped by car ownership (33 each). As cars rise, hydrant and
+overnight requests rise and double-parking falls.
+:::
+
+::: notes
+:::
+
+## How stable are the components?
+
+::: {style="font-size: 0.8em;"}
+
+```{python}
+def pc1_r(table):
+    _, _, sc = fit_pc(table)
+    return np.corrcoef(sc[:, 0],
+                       table["share_households_with_vehicle"])[0, 1]
+
+
+def keep(min_n):
+    t = by_area[FLAGS].mean()
+    t["n"] = by_area.size()
+    t["med_hrs"] = by_area["closure_hours"].median()
+    t = t.join(context)
+    t = t[(t["n"] >= min_n) & (t["population"] >= 5000)].copy()
+    t["per1k"] = t["n"] / t["population"] * 1000
+    return t
+
+
+checks = [("Main analysis (at least 30 requests)", profile),
+          ("At least 20 requests per area", keep(20)),
+          ("At least 50 requests per area", keep(50)),
+          ("Drop the slowest area (11421)", profile.drop("11421"))]
+# Bootstrap: refit on resampled areas and compare each new axis with the
+# original one (absolute cosine similarity, 1 = same direction)
+rng = np.random.default_rng(2026)
+sim = []
+for _ in range(500):
+    take = rng.integers(0, len(profile), len(profile))
+    _, m, _ = fit_pc(profile.iloc[take])
+    sim.append(np.abs((m.components_[:2] * P.components_[:2]).sum(axis=1)))
+low1, low2 = np.percentile(np.array(sim), 5, axis=0)
+rows = ["| Choice | Areas | Correlation of PC1 with vehicle share |",
+        "|:--|--:|--:|"]
+for name, t in checks:
+    rows.append(f"| {name} | {len(t)} | {pc1_r(t):.2f} |")
+Markdown("\n".join(rows))
+```
+
+- **Resampling test** (500 redraws of the areas): PC1 points the same way
+  almost every time (similarity at least 0.93) but PC2 does not (0.60).
+- PC1 was more stable than PC2 under this resampling check. This does not
+establish that either component represents a population-level pattern.
+:::
+
+::: notes
+:::
+
+## Pitfall: forgetting to standardize
+
+::: {style="font-size: 0.78em;"}
+
+```{python}
+raw = PCA().fit(profile[FEATURES])
+rows = ["| Column | Std. dev. | PC1 loading, unscaled | "
+        "PC1 loading, scaled |", "|:--|--:|--:|--:|"]
+for j, c in enumerate(FEATURES):
+    rows.append(f"| {LABELS[c]} | {profile[c].std():.2f} | "
+                f"{abs(raw.components_[0, j]):.2f} | "
+                f"{abs(P.components_[0, j]):.2f} |")
+Markdown("\n".join(rows))
+```
+
+- **Unscaled:** PC1 is just request volume (0.93).
+- **Scaled:** PC1 uses the complaint mix, which is what we care about.
+:::
+
+::: notes
+:::
+
+## Limitations
+
+::: {style="font-size: 0.8em;"}
+
+| Watch out for | In this deck |
+|:--|:--|
+| Columns in different units | Standardized first |
+| Mislabelling components | PC1 named as a hypothesis. PC2 tentative |
+| One sample, one set of choices | Refit with other cutoffs and resamples |
+| Trusting a 2D picture | PC1 and PC2 keep only 52% |
+| Fitting before a train/test split | Next slide |
+
+- **Data:** one week of complaints, not confirmed violations.
+- **Scope:** describes ZIP areas, not individual residents.
+- **Method:** finds straight-line spread, not importance. For curved
+  patterns try t-SNE or UMAP. To predict an outcome, use a supervised model.
+:::
+
+::: notes
+:::
+
+## Applying PCA to held-out rows
+
+```{python}
+#| echo: true
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+
+train, test = train_test_split(profile[FEATURES], test_size=0.2,
+                               random_state=2026)
+pipe = make_pipeline(StandardScaler(), PCA(n_components=0.90))
+pipe.fit(train)
+k = pipe.named_steps["pca"].n_components_
+int(k), pipe.transform(test).shape
+```
+
+- **Choosing how many components:** `n_components=0.90` keeps the fewest
+  components that reach 90 percent of the variance in the training areas.
+- **Learning from training data only:** the scaler and PCA study the
+  **train** rows. The **test** rows are only transformed.
+- **Scope:** this random split demonstrates the fit-transform workflow.
+  It does not evaluate performance in a later week or in new areas.
+
+::: notes
+:::
+
+## Takeaways
+
+1. **PCA rotates the axes** to the directions of greatest variance. Here
+   the main axis turned eight 311 measures into one complaint profile.
+2. **Standardize, then read the loadings.** Without scaling, PCA does not
+   capture the complaint mix entirely.
+3. **Comparing PC1 and PC2:** PC1 (32% of variance) was associated with car
+   ownership in this sample (r = 0.54). PC2 (20%) was less stable under the
+   resampling check.
+
+::: notes
+:::
+
+## References and further reading {.smaller}
+
+::: {#refs style="font-size: 0.55em; line-height: 1.25;"}
+:::
+
+## AI use
+
+I used Claude to help plan the outline, draft slide code and wording. I chose
+the topic and data, ran and checked every result, and can explain each step of
+the analysis.
